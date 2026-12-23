@@ -228,8 +228,13 @@ async function main() {
       if (pin) {
         await tg('deleteMessage', { chat_id: message.chat.id, message_id: message.message_id }).catch(() => {});
         if (auth.connected) return send(id, 'Дневник уже подключён.');
-        const linked = await call('complete_auth', { verifier: pin[1] });
-        if (!linked.connected) throw Error('FatSecret did not link');
+        try {
+          const linked = await call('complete_auth', { verifier: pin[1] });
+          if (!linked.connected) throw Error('FatSecret did not link');
+        } catch {
+          console.error('FatSecret PIN exchange failed');
+          return send(id, 'FatSecret не подтвердил PIN. Начни заново с /link и отправь новый PIN с последней открытой страницы.');
+        }
         return send(id, 'Дневник FatSecret подключён. Команда /today покажет записи за сегодня.');
       }
       if (!auth.connected) return send(id, 'Сначала подключи свой FatSecret командой /link.');
@@ -356,7 +361,7 @@ async function main() {
           console.error(error instanceof Error ? error.name : 'Update error');
           const message = update.callback_query?.message ?? update.message;
           if (message?.chat?.type === 'private' && allowed.has(String(message.chat.id))) {
-            await send(message.chat.id, 'Не удалось завершить запрос. Для привязки начни с /link. Для записи проверь /today и при необходимости снова нажми кнопку черновика.').catch(() => {});
+            await send(message.chat.id, 'Не удалось завершить запрос. Попробуй ещё раз. Если нажимал кнопку записи, сначала проверь /today.').catch(() => {});
           }
         }
         state.offset = update.update_id + 1;
