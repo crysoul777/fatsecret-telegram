@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { planResponse } from './chatgpt.mjs';
 
 const rows = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -78,7 +79,8 @@ async function main() {
   if (env.FATSECRET_ENCRYPTION_KEY.length < 32) throw Error('Use a random encryption key of at least 32 characters');
   const allowed = new Set((env.TELEGRAM_USER_IDS ?? '').split(',').map(s => s.trim()).filter(Boolean));
   if ([...allowed].some(id => !/^\d+$/.test(id))) throw Error('TELEGRAM_USER_IDS must contain numeric IDs');
-  if (!env.OPENAI_API_KEY && allowed.size !== 1) throw Error('ChatGPT plan mode requires one owner Telegram ID');
+  const enrollmentHash = env.TELEGRAM_ENROLLMENT_SHA256 ?? '';
+  if (enrollmentHash && !/^[0-9a-f]{64}$/.test(enrollmentHash)) throw Error('Invalid enrollment hash');
   const data = resolve(env.BOT_DATA_DIR ?? 'data');
   const timezone = env.BOT_TIMEZONE ?? 'Europe/Moscow';
   localDate(timezone);
@@ -87,6 +89,10 @@ async function main() {
   let state = { offset: 0, users: {} };
   try { state = JSON.parse(await readFile(statePath, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (!allowed.size && /^\d+$/.test(state.ownerId ?? '')) allowed.add(state.ownerId);
+  if (!env.OPENAI_API_KEY && (allowed.size > 1 || (!allowed.size && !enrollmentHash))) {
+    throw Error('ChatGPT plan mode requires one owner or a one-time enrollment code');
+  }
   const save = async () => {
     await writeFile(statePath + '.tmp', JSON.stringify(state), { mode: 0o600 });
     await rename(statePath + '.tmp', statePath);
@@ -187,6 +193,15 @@ async function main() {
     const id = String(sender.id);
     const text = String(message.text ?? message.caption ?? '');
     if (callback) await tg('answerCallbackQuery', { callback_query_id: callback.id }).catch(() => {});
+    const enrollment = !callback && !allowed.size && enrollmentHash && /^\/start ([A-Za-z0-9_-]{8,64})$/.exec(text);
+    if (enrollment && timingSafeEqual(createHash('sha256').update(enrollment[1]).digest(), Buffer.from(enrollmentHash, 'hex'))) {
+      state.ownerId = id;
+      try { await save(); }
+      catch (error) { delete state.ownerId; throw error; }
+      allowed.add(id);
+      await tg('deleteMessage', { chat_id: id, message_id: message.message_id }).catch(() => {});
+      return send(id, 'Telegram привязан. Теперь отправь /link, чтобы подключить свой дневник FatSecret.');
+    }
     if (!callback && /^\/(?:start|id)(?:\s|$)/i.test(text) && !allowed.has(id)) {
       return send(id, `Твой Telegram ID: ${id}. Для доступа передай его владельцу бота.`);
     }
